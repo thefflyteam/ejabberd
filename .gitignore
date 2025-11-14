@@ -1,2 +1,11 @@
 .DS_Store
 infra/.DS_Store
+
+# Terraform state and local caches
+infra/terraform/.terraform/
+infra/terraform/state/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+*.tfvars
+!infra/terraform/terraform.tfvars.example
+infra/terraform/tfplan
