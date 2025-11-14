@@ -25,3 +25,31 @@ resources:
   requests:
     cpu: 500m
     memory: 1Gi
+
+acl:
+  admin:
+    user: admin@xmpp.local
+
+access_rules:
+  configure:
+    allow: admin
+
+api_permissions:
+  "webadmin commands":
+    from: ejabberd_web_admin
+    who: admin
+    what: "*"
+
+# expose admin UI + HTTP API handlers via HTTPS (port 5443)
+listen:
+  https:
+    options:
+      request_handlers:
+        /admin: ejabberd_web_admin
+        /api: mod_http_api
+  http:
+    expose: true
+    options:
+      request_handlers:
+        /admin: ejabberd_web_admin
+        /api: mod_http_api
