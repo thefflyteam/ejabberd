@@ -53,3 +53,4 @@ listen:
       request_handlers:
         /admin: ejabberd_web_admin
         /api: mod_http_api
+ 
