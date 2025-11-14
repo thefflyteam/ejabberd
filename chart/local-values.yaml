@@ -5,33 +5,23 @@ certFiles:
   secretName:
     - ejabberd-local-cert
 
+statefulSet:
+  replicas: 3
+
 service:
-  type: NodePort
+  single: false
+  type: LoadBalancer
+  spec:
+    externalTrafficPolicy: Cluster
 
-securityContext:
-  capabilities:
-    drop:
-      - ALL
-  readOnlyRootFilesystem: true
-  runAsNonRoot: true
-  runAsUser: 9000
-  seccompProfile:
-    type: Unconfined
+persistence:
+  enabled: true
+  storageClass: standard-rwo
+  accessModes:
+    - ReadWriteOnce
+  size: 10Gi
 
-listen:
-  c2s:
-    nodePort: 31222
-    options:
-      ip: "0.0.0.0"
-      module: ejabberd_c2s
-  https:
-    nodePort: 31443
-    options:
-      ip: "0.0.0.0"
-      module: ejabberd_http
-      tls: true
-      request_handlers: {}
-  s2s:
-    expose: false
-  stun:
-    enabled: false
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi

@@ -1,12 +1,13 @@
-# ejabberd HA Deployment Notes
+# ejabberd HA Deployment Notes (GKE)
 
-This summarizes the final, working procedure used to deploy the chart into the
-provided kind cluster and validate high availability.
+This captures the working steps used to deploy the ejabberd Helm chart onto the
+`chkp-gcp-prd-kenobi-box` regional GKE cluster and validate availability,
+scalability, and external access from macOS.
 
-## 1. Prepare values
+## 1. Prepare overrides
 
-Create `local-values.yaml` with the overrides below (adjust hostnames, NodePorts
-and cert names as needed):
+`chart/local-values.yaml` contains the production overrides used during the GKE
+deployment:
 
 ```yaml
 hosts:
@@ -16,42 +17,33 @@ certFiles:
   secretName:
     - ejabberd-local-cert
 
+statefulSet:
+  replicas: 3
+
 service:
-  type: NodePort
+  single: false       # separate TCP + UDP load balancers (GKE limitation)
+  type: LoadBalancer
+  spec:
+    externalTrafficPolicy: Cluster
 
-securityContext:
-  capabilities:
-    drop:
-      - ALL
-  readOnlyRootFilesystem: true
-  runAsNonRoot: true
-  runAsUser: 9000
-  seccompProfile:
-    type: Unconfined
+persistence:
+  enabled: true
+  storageClass: standard-rwo
+  accessModes:
+    - ReadWriteOnce
+  size: 10Gi
 
-listen:
-  c2s:
-    nodePort: 31222
-    options:
-      ip: "0.0.0.0"
-      module: ejabberd_c2s
-  https:
-    nodePort: 31443
-    options:
-      ip: "0.0.0.0"
-      module: ejabberd_http
-      tls: true
-      request_handlers: {}
-  s2s:
-    expose: false
-  stun:
-    enabled: false
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
 ```
 
-The `Unconfined` seccomp profile is required so BusyBox utilities (nslookup)
-inside the entrypoint script can spawn threads in the kind environment.
+This keeps three replicas online, provisions 10 Gi persistent volumes per pod,
+requests reasonable baseline resources, and exposes TCP (5222/5269/5443) and UDP
+(3478) services through dedicated Google Cloud Load Balancers.
 
-## 2. Create namespace and TLS secret
+## 2. Bootstrap namespace and TLS secret
 
 ```bash
 kubectl create namespace ejabberd
@@ -59,54 +51,83 @@ kubectl create namespace ejabberd
 tmpdir=$(mktemp -d)
 openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
   -subj "/CN=xmpp.local" \
-  -keyout "$tmpdir/key.pem" \
-  -out "$tmpdir/cert.pem"
-cat "$tmpdir/key.pem" "$tmpdir/cert.pem" > "$tmpdir/ejabberd.pem"
-
-kubectl -n ejabberd create secret generic ejabberd-local-cert \
-  --from-file=ejabberd.pem="$tmpdir/ejabberd.pem"
+  -keyout "$tmpdir/ejabberd.key" \
+  -out "$tmpdir/ejabberd.crt"
+kubectl -n ejabberd create secret tls ejabberd-local-cert \
+  --cert="$tmpdir/ejabberd.crt" \
+  --key="$tmpdir/ejabberd.key"
+rm -rf "$tmpdir"
 ```
 
-Replace the OpenSSL block with the process that generates your production
-certificate bundle.
+Replace the OpenSSL block with the workflow that issues your production
+certificate; the secret name must stay in sync with
+`.Values.certFiles.secretName`.
 
-## 3. Install/upgrade the release
+## 3. Install / upgrade the release
 
 ```bash
+helm dependency update chart/charts/ejabberd
 helm upgrade --install ejabberd chart/charts/ejabberd \
   -n ejabberd \
-  -f local-values.yaml
+  -f chart/local-values.yaml
 ```
 
-## 4. Verify HA status
+The deploy on 2025‑11‑14 finished with `revision: 2` and issued one TCP Load
+Balancer (`146.148.113.87`) and one UDP Load Balancer (`146.148.122.162`).
+
+## 4. Validate HA + scaling
 
 ```bash
 kubectl -n ejabberd rollout status statefulset/ejabberd
-kubectl -n ejabberd get pods
+kubectl -n ejabberd get pods -o wide
+kubectl -n ejabberd get pvc
 kubectl -n ejabberd exec ejabberd-0 -- ejabberdctl status
 kubectl -n ejabberd exec ejabberd-0 -- ejabberdctl list_cluster
 ```
 
-You can register a test user to confirm auth works:
+Observed results:
+
+- Three pods scheduled across distinct nodes / zones
+  (`europe-west1-b/c/d`). Each pod owns a bound `standard-rwo` PVC.
+- `ejabberdctl list_cluster` shows all three Erlang nodes joined.
+- Node-level HA supplied by the regional node pool (autoscaling 3‑6 nodes).
+
+## 5. Validate load balancers & connectivity
+
+```bash
+kubectl -n ejabberd get svc ejabberd
+kubectl -n ejabberd get svc ejabberd-udp
+```
+
+At the time of deployment:
+
+- `ejabberd` (TCP) external IP: **146.148.113.87**
+- `ejabberd-udp` external IP: **146.148.122.162**
+
+From the macOS workstation, map `xmpp.local` to the TCP IP (or create a proper
+DNS record) and confirm reachability:
+
+```bash
+# macOS /etc/hosts entry
+echo "146.148.113.87 xmpp.local" | sudo tee -a /etc/hosts
+
+# Connectivity tests
+nc -vz 146.148.113.87 5222   # jabber-client
+nc -vz 146.148.113.87 5443   # https interface
+```
+
+For UDP/STUN, point clients to `146.148.122.162:3478`.
+
+## 6. Optional functional checks
 
 ```bash
 kubectl -n ejabberd exec ejabberd-0 -- \
   ejabberdctl register demo xmpp.local demoPass123
+kubectl -n ejabberd exec ejabberd-0 -- \
+  ejabberdctl status
+kubectl -n ejabberd exec ejabberd-0 -- \
+  ejabberdctl connected_users
 ```
 
-## 5. Accessing services locally
-
-kind on macOS does not automatically expose NodePorts to the host, so use
-port-forwarding when testing from the workstation:
-
-```bash
-# Client-to-server (5222)
-kubectl -n ejabberd port-forward svc/ejabberd 40222:5222
-
-# HTTPS listener (5443)
-kubectl -n ejabberd port-forward svc/ejabberd 40443:5443
-```
-
-Once port-forwarded, clients can reach `xmpp.local` at `127.0.0.1:40222` or
-`127.0.0.1:40443`. In environments where NodePorts are reachable, connect
-directly to the mapped ports (31222/31443) on the Kubernetes worker nodes.
+Use any XMPP client (e.g., Gajim) on macOS, point it at `xmpp.local`, port 5222,
+enable TLS, and authenticate with the test user to perform an end-to-end check.
