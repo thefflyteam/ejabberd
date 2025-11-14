@@ -1,0 +1,37 @@
+hosts:
+  - xmpp.local
+
+certFiles:
+  secretName:
+    - ejabberd-local-cert
+
+service:
+  type: NodePort
+
+securityContext:
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 9000
+  seccompProfile:
+    type: Unconfined
+
+listen:
+  c2s:
+    nodePort: 31222
+    options:
+      ip: "0.0.0.0"
+      module: ejabberd_c2s
+  https:
+    nodePort: 31443
+    options:
+      ip: "0.0.0.0"
+      module: ejabberd_http
+      tls: true
+      request_handlers: {}
+  s2s:
+    expose: false
+  stun:
+    enabled: false
